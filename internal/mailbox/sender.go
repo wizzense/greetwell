@@ -450,6 +450,11 @@ func buildOutboundRFC5322(m outboundEmail) ([]byte, error) {
 				ct = "application/octet-stream"
 			}
 			disp := mime.FormatMediaType("attachment", map[string]string{"filename": att.name})
+			// It can't be folded. The end stays, because it says what kind of file it is.
+			for name := []rune(att.name); len(disp) > 900 && len(name) > 1; {
+				name = name[len(name)/4+1:]
+				disp = mime.FormatMediaType("attachment", map[string]string{"filename": string(name)})
+			}
 			if disp == "" {
 				disp = `attachment; filename="file"`
 			}
@@ -477,7 +482,7 @@ func buildOutboundRFC5322(m outboundEmail) ([]byte, error) {
 	header := func(name, value string) {
 		out.WriteString(name + ": " + value + "\r\n")
 	}
-	header("From", (&netmail.Address{Name: cleanHeaderLine(m.fromName, 120), Address: m.fromAddress}).String())
+	header("From", fold((&netmail.Address{Name: cleanHeaderLine(m.fromName, 120), Address: m.fromAddress}).String()))
 	header("To", (&netmail.Address{Address: m.toAddress}).String())
 	header("Reply-To", (&netmail.Address{Address: m.replyTo}).String())
 	header("Subject", encodeRFC2047Subject(m.subject))
@@ -491,13 +496,35 @@ func buildOutboundRFC5322(m outboundEmail) ([]byte, error) {
 		for i, id := range m.references {
 			wrapped[i] = "<" + id + ">"
 		}
-		header("References", strings.Join(wrapped, " "))
+		header("References", fold(strings.Join(wrapped, " ")))
 	}
 	header("MIME-Version", "1.0")
 	header("Content-Type", contentType)
 	out.WriteString("\r\n")
 	out.Write(body.Bytes())
 	return out.Bytes(), nil
+}
+
+// fold breaks a long header at its spaces. SMTP allows 998 characters in a line, and
+// RFC 5322 recommends 78.
+func fold(value string) string {
+	var out strings.Builder
+	length := 0
+	for i, word := range strings.Split(value, " ") {
+		switch {
+		case i == 0:
+			length = len("References: ")
+		case length+1+len(word) > 78 && word != "":
+			out.WriteString("\r\n ")
+			length = 1
+		default:
+			out.WriteString(" ")
+			length++
+		}
+		out.WriteString(word)
+		length += len(word)
+	}
+	return out.String()
 }
 
 func buildAlternativePart(bodyText, bodyHTML string) ([]byte, string, error) {

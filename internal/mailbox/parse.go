@@ -21,7 +21,6 @@ import (
 	"github.com/occupysaas/greetwell/internal/richtext"
 	"golang.org/x/net/html"
 	"golang.org/x/net/html/atom"
-	"golang.org/x/text/encoding/charmap"
 )
 
 const (
@@ -53,28 +52,6 @@ type ParsedMessage struct {
 	QuotedHTML  string
 	Attachments []files.File
 	IsDSN       bool
-}
-
-var wordDecoder = &mime.WordDecoder{
-	CharsetReader: func(charset string, input io.Reader) (io.Reader, error) {
-		return charsetReader(charset, input)
-	},
-}
-
-func charsetReader(charset string, input io.Reader) (io.Reader, error) {
-	switch strings.ToLower(strings.TrimSpace(charset)) {
-	case "", "utf-8", "utf8", "us-ascii", "ascii":
-		return input, nil
-	case "iso-8859-1", "latin1", "latin-1", "l1", "cp819", "ibm819":
-		return charmap.ISO8859_1.NewDecoder().Reader(input), nil
-	case "windows-1252", "cp1252", "x-cp1252":
-		return charmap.Windows1252.NewDecoder().Reader(input), nil
-	case "iso-8859-15", "latin9", "latin-9":
-		return charmap.ISO8859_15.NewDecoder().Reader(input), nil
-	default:
-		// Fall back to raw bytes; richtext.Clean replaces invalid UTF-8 safely.
-		return input, nil
-	}
 }
 
 // ParseRaw parses and sanitizes a raw RFC 5322 email message.
@@ -242,12 +219,8 @@ func (a *mimeAccumulator) walk(contentType, transferEncoding, disposition string
 		if err != nil {
 			return err
 		}
-		text, err := decodeCharset(params["charset"], data)
-		if err != nil {
-			text = string(data)
-		}
 		if a.textBody == "" {
-			a.textBody = text
+			a.textBody = toUTF8(params["charset"], data)
 		}
 		return nil
 	}
@@ -256,12 +229,8 @@ func (a *mimeAccumulator) walk(contentType, transferEncoding, disposition string
 		if err != nil {
 			return err
 		}
-		text, err := decodeCharset(params["charset"], data)
-		if err != nil {
-			text = string(data)
-		}
 		if a.htmlBody == "" {
-			a.htmlBody = text
+			a.htmlBody = toUTF8(params["charset"], data)
 		}
 		return nil
 	}
@@ -321,18 +290,6 @@ func (w *whitespaceFilterReader) Read(p []byte) (int, error) {
 
 func readLimited(r io.Reader, limit int64) ([]byte, error) {
 	return io.ReadAll(io.LimitReader(r, limit))
-}
-
-func decodeCharset(charset string, data []byte) (string, error) {
-	r, err := charsetReader(charset, bytes.NewReader(data))
-	if err != nil {
-		return string(data), nil
-	}
-	out, err := io.ReadAll(r)
-	if err != nil {
-		return string(data), err
-	}
-	return string(out), nil
 }
 
 func decodeRFC2047(s string) string {
@@ -403,14 +360,14 @@ func parseReferences(headers []string) []string {
 }
 
 func parseAddressList(raw string) ([]*netmail.Address, error) {
-	raw = strings.TrimSpace(raw)
+	raw = strings.TrimSpace(strings.ToValidUTF8(raw, ""))
 	if raw == "" {
 		return nil, nil
 	}
-	if list, err := netmail.ParseAddressList(raw); err == nil {
+	if list, err := addressParser.ParseList(raw); err == nil {
 		return list, nil
 	}
-	if single, err := netmail.ParseAddress(raw); err == nil {
+	if single, err := addressParser.Parse(raw); err == nil {
 		return []*netmail.Address{single}, nil
 	}
 	return nil, errors.New("invalid address list")
